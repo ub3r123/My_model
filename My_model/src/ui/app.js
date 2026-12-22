@@ -1,10 +1,11 @@
+import { bindSelectorPanel, renderSelectorPanel, validatePolicy, describeVB } from "./selectorPanel.js";
 import { Simulator } from "../sim/simulator.js";
 import {
   startConflictSpamAttack,
   startMultiConflictSpamAttack,
   startWaveConflictSpamAttack,
 } from "../sim/attacks/conflictAttack.js";
-import { pct, shortId } from "../sim/utils.js";
+import { pct } from "../sim/utils.js";
 import { saveChartImages } from "./chartImages.js";
 import { formatTx, GraphView } from "./graphView.js";
 import { MeasurementRecorder } from "./measurements.js";
@@ -15,6 +16,8 @@ let graph = null;
 const recorder = new MeasurementRecorder();
 const simLogger = new SimulationLogger();
 let timer = null;
+let startTicket = 0;
+const offline = location.protocol === "file:";
 let currentView = "aggregate";
 let epochMode = "current";
 
@@ -101,6 +104,8 @@ document.addEventListener("DOMContentLoaded", () => {
   });
   fillViewSelect();
   bindControls();
+  bindSelectorPanel(() => sim, reset);
+  if (offline) els.chartsBtn.hidden = true;
   render();
 });
 
@@ -150,7 +155,8 @@ function bindElements() {
 }
 
 function bindControls() {
-  els.startBtn.addEventListener("click", start);
+  els.startBtn.addEventListener("click", () => start());
+  document.getElementById("epochBtn").addEventListener("click", () => start(true));
   els.pauseBtn.addEventListener("click", () => pause());
   els.chartsBtn.addEventListener("click", exportChartImages);
   els.stepBtn.addEventListener("click", async () => {
@@ -189,17 +195,34 @@ async function applyParameterPreset(name) {
   await reset();
 }
 
-async function start() {
-  if (timer) return;
+async function start(toEnd = false) {
+  if (timer || els.startBtn.disabled) return;
+  const ticket = ++startTicket;
+  const epoch = sim.epoch;
+  els.startBtn.disabled = true;
+  document.getElementById("epochBtn").disabled = true;
   els.chartExportText.textContent = "";
   els.logText.textContent = "log: starting...";
 
   try {
     updateAutoEpochAttack();
-    const logFile = await simLogger.begin(sim);
+    const logFile = offline ? null : await simLogger.begin(sim);
+    if (ticket !== startTicket) {
+      if (simLogger.active) await simLogger.close(sim, "cancel");
+      return;
+    }
     recorder.begin(sim);
-    timer = window.setInterval(step, 550);
-    showLogLink(logFile, "log:");
+    timer = window.setInterval(() => {
+      step();
+      if (toEnd && sim.epoch !== epoch) {
+        // Rotation opens an empty epoch. Keep the just-completed DAG visible.
+        epochMode = "all";
+        els.epochSelect.value = epochMode;
+        pause("epoch");
+      }
+    }, toEnd ? 40 : 550);
+    if (offline) els.logText.textContent = "Автономный режим · экспорт JSON доступен в браузере.";
+    else showLogLink(logFile, "log:");
   } catch (error) {
     els.logText.textContent = `log failed: ${error.message}`;
   }
@@ -207,6 +230,7 @@ async function start() {
 }
 
 async function pause(reason = "pause") {
+  startTicket++;
   const wasRunning = Boolean(timer);
   if (timer) window.clearInterval(timer);
   timer = null;
@@ -223,6 +247,7 @@ async function pause(reason = "pause") {
 }
 
 async function reset() {
+  if (!validatePolicy()) return;
   await pause("reset");
   recorder.reset();
   simLogger.reset();
@@ -346,6 +371,9 @@ function fillViewSelect() {
 
 function render() {
   const m = sim.metrics();
+  els.startBtn.disabled = Boolean(timer);
+  document.getElementById("epochBtn").disabled = Boolean(timer);
+  renderSelectorPanel(sim);
   els.slotText.textContent = `${m.slot}${m.waitingEpochEnd ? " (epoch closing)" : ""}`;
   els.epochText.textContent = m.epoch;
   els.genesisText.textContent = m.genesis;
@@ -384,9 +412,10 @@ function renderValidationBlocks() {
       `approves up to slot ${vb.approveUntilSlot}`,
       `validator node-${vb.validatorId}`,
       `stake ${pct(vb.stake)}`,
-      `tips ${vb.tips.map(shortId).join(", ") || "-"}`,
+      `tips ${vb.tips.join(", ") || "-"}`,
       `covers ${vb.covered.length} tx`,
     ].join("<br />");
+    describeVB(item, vb);
     els.vbList.appendChild(item);
   }
 }

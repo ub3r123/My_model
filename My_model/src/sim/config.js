@@ -9,7 +9,7 @@ export function readConfigFromForm(doc) {
     Math.floor(validationDelay / slotDuration) + 1,
   );
   return {
-    seed: 42,
+    seed: integerField(doc, "seed", 42, 0, 4294967295),
     nodeCount: numberValue(doc, "nodeCount", 100),
     validatorCount,
     txPerSlot,
@@ -22,7 +22,10 @@ export function readConfigFromForm(doc) {
     neighborsNear: 6,
     neighborsRandom: 6,
     txParents: 2,
-    vbTips: 8,
+    tipPolicy: doc.getElementById("tipPolicy")?.value || "current",
+    vbTips: integerField(doc, "vbTips", 8, 1, 64),
+    conflictVotesPerVB: integerField(doc, "conflictVotesPerVB", null, 0),
+    versionsPerInput: integerField(doc, "versionsPerInput", null, 1),
     supportThreshold: 2 / 3,
     lateGrace: 0.15,
     routeFactorMin: 1.35,
@@ -62,6 +65,7 @@ function numberValue(doc, id, fallback) {
 }
 
 function dynamicValidatorMissChance(validatorCount, validatorBlocksPerSlot, finalityLagSlots, txPerSlot) {
+  // Reference load stays fixed when varying the selection limit.
   const vbTips = 8;
   const voteBudget = Math.max(
     1,
@@ -74,4 +78,11 @@ function dynamicValidatorMissChance(validatorCount, validatorBlocksPerSlot, fina
 
 function clamp(value, min, max) {
   return Math.max(min, Math.min(max, value));
+}
+
+function integerField(doc, id, fallback, min, max = Number.MAX_SAFE_INTEGER) {
+  const raw = doc.getElementById(id)?.value;
+  if (raw == null || String(raw).trim() === "") return fallback;
+  const n = Number(raw);
+  return Number.isSafeInteger(n) ? clamp(n, min, max) : fallback;
 }

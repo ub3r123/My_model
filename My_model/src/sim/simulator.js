@@ -1,3 +1,4 @@
+import { eligibleForSupport } from "./conflictBudget.js";
 import { readConfigFromForm } from "./config.js";
 import {
   activeConflictCampaigns,
@@ -972,6 +973,22 @@ export class Simulator {
     };
     this.nextVbId += 1;
     this.applyValidationBlock(vb);
+    const selection = this.lastValidatorSelection;
+    if (selection) {
+      vb.selection = {
+        strategy: selection.strategy,
+        k: selection.k,
+        candidates: selection.candidates,
+        stopReason: selection.stopReason,
+        conflicts: selection.conflicts,
+        steps: selection.selectedEvaluations.map(item => ({
+          id: item.tx.id,
+          priority: item.priority,
+          newOrdinary: item.newOrdinaryCoverage,
+          newConflictIds: item.newConflictIds,
+        })),
+      };
+    }
     this.validationBlocks.push(vb);
     this.validationBlockById.set(vb.id, vb);
     this.rememberValidationBlock(validator, vb);
@@ -1145,7 +1162,7 @@ export class Simulator {
       if (tx.conflictGroupId) supportSummary.coveredConflict += 1;
       if (tx.attack) supportSummary.coveredAttack += 1;
       if (tx.status !== TxStatus.PENDING) continue;
-      if (tx.conflictGroupId && !this.canValidatorSupportConflict(validator, tx, vb.approveUntilSlot)) {
+      if (!eligibleForSupport(this, validator, tx, vb.approveUntilSlot)) {
         if (supportSummary.skippedWeakConflicts.length < 30) {
           supportSummary.skippedWeakConflicts.push(tipDebug(tx, this, validator, vb.approveUntilSlot));
         }
@@ -1940,6 +1957,9 @@ function compactValidatorSelection(selection) {
     rescueCandidates: selection.rescueCandidates,
     bridgeCandidates: selection.bridgeCandidates,
     strategy: selection.strategy,
+    k: selection.k,
+    stopReason: selection.stopReason,
+    conflicts: selection.conflicts,
     selectedOrdinary: selection.selectedOrdinary,
     selectedConflict: selection.selectedConflict,
     selected: selection.selected,
@@ -1947,6 +1967,8 @@ function compactValidatorSelection(selection) {
       tx: item.tx,
       kinds: item.kinds,
       score: item.score,
+      priority: item.priority,
+      newConflictIds: item.newConflictIds,
       usefulOrdinaryGain: item.usefulOrdinaryGain,
       rescueGain: item.rescueGain,
       bridgeConflictGain: item.bridgeConflictGain,

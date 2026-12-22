@@ -3,26 +3,50 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>DAG Genesis Rotation Simulator</title>
+    <title>DAG · Исследование выбора ссылок</title>
     <link rel="stylesheet" href="./style.css" />
   </head>
   <body>
     <header class="topbar">
       <div>
-        <h1>DAG Genesis Rotation</h1>
-        <p>локальные DAG узлов, gossip, validation blocks, PoS и сворачивание эпох</p>
+        <h1>DAG · Выбор ссылок</h1>
+        <p>Блоки валидаторов и конкурирующие траты</p>
       </div>
       <div class="actions">
         <button id="startBtn">Старт</button>
+        <button id="epochBtn">До конца эпохи</button>
         <button id="pauseBtn">Пауза</button>
-        <button id="stepBtn">Шаг слот</button>
-        <button id="resetBtn">Сброс</button>
+        <button id="stepBtn">Один слот</button>
+        <button id="resetBtn">Применить и сбросить</button>
         <button id="chartsBtn" disabled>Создать PNG</button>
       </div>
     </header>
 
     <main class="layout">
       <section class="panel settings">
+        <section id="policyPanel">
+          <h2>Выбор ссылок в VB</h2>
+          <label class="attack-mode-row">Алгоритм
+            <select id="tipPolicy">
+              <option value="current" selected>Алгоритм НИР</option>
+              <option value="uniform">Равномерно</option>
+              <option value="age">По ожиданию</option>
+              <option value="weight">По поддержке</option>
+              <option value="static">Оценка один раз</option>
+              <option value="cover">Новый охват</option>
+              <option value="full">Пересчёт до лимита</option>
+            </select>
+          </label>
+          <p id="policyHelp"></p>
+          <label>k · ссылок на VB<input id="vbTips" type="number" min="1" max="64" required value="8" /></label>
+          <label>B · спорных голосов на VB<input id="conflictVotesPerVB" type="number" min="0" placeholder="∞" /></label>
+          <label>q · версий на вход за эпоху¹<input id="versionsPerInput" type="number" min="1" placeholder="∞" /></label>
+          <label>Seed<input id="seed" type="number" min="0" max="4294967295" required value="42" /></label>
+          <p>¹ Для одного валидатора. Пустое поле снимает ограничение.</p>
+          <p id="policyDirty" role="status"></p>
+          <button type="button" id="quickTestBtn">Проба · 18 узлов + волны</button>
+          <p>Проба сбрасывает прогон. Выбор алгоритма, k, B, q и seed сохраняются.</p>
+        </section>
         <h2>Параметры</h2>
         <label>N узлов <input id="nodeCount" type="number" min="10" max="300" value="100" /></label>
         <label>Валидаторов <input id="validatorCount" type="number" min="3" max="50" value="16" /></label>
@@ -35,7 +59,7 @@
         <label>Tx на графе <input id="maxDrawTx" type="number" min="20" max="500" value="140" /></label>
         <label>VB на графе <input id="maxDrawVb" type="number" min="0" max="200" value="30" /></label>
         <div class="preset-box">
-          <h2>N=100 presets</h2>
+          <h2>Профили · 100 узлов</h2>
           <div class="preset-grid">
             <button id="presetLowBtn" type="button">Low</button>
             <button id="presetMediumBtn" type="button">Medium</button>
@@ -47,7 +71,7 @@
         <div class="attack-box">
           <h2>Атаки</h2>
           <label>U атакующих <input id="attackNodeCount" type="number" min="0" max="50" value="5" /></label>
-          <label>Конфликтов (слот/волна) <input id="conflictCount" type="number" min="1" max="50" value="3" /></label>
+          <label>Версий за слот / волну <input id="conflictCount" type="number" min="1" max="50" value="3" /></label>
           <label class="attack-mode-row">Режим атаки
             <select id="attackMode">
               <option value="single">один input эпохи</option>
@@ -81,6 +105,25 @@
           <span>attack nodes</span><b id="attackNodeText">0</b>
           <span>active attacks</span><b id="activeAttackText">0</b>
         </div>
+        <section class="study">
+          <div class="study-head">
+            <h2>Спорные входы · весь прогон</h2>
+            <strong id="activePolicy"></strong>
+            <button type="button" id="keepRun">В сравнение</button>
+            <button type="button" id="saveRun">Скачать JSON</button>
+          </div>
+          <div class="study-stats" id="conflictStats"></div>
+          <div id="localStats"></div>
+          <details id="groupDetails">
+            <summary>Версии каждого входа и их веса</summary>
+            <div class="study-table" id="groupRows"></div>
+          </details>
+          <details id="runs">
+            <summary id="runCount">Сравнение прогонов (0)</summary>
+            <p>Строки сохраняются до перезагрузки страницы. Для сравнения дождись завершения эпохи. Нулевой результат до срока ещё может измениться.</p>
+            <div class="study-table" id="runRows"></div>
+          </details>
+        </section>
         <div id="chartExportText" class="chart-export-text"></div>
         <div id="logText" class="chart-export-text"></div>
       </section>

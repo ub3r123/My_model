@@ -1,74 +1,98 @@
 import { LocalTxStatus, TxStatus } from "./status.js";
+import { mulberry32, stableHashNumber } from "./utils.js";
+import { conflictBudget } from "./conflictBudget.js";
 
+export const TIP_POLICIES = ["uniform", "age", "weight", "static", "cover", "full", "current"];
+
+// Hold the candidate filter and support rules fixed across policies.
 export function selectValidationTips(sim, validator, approveUntilSlot) {
   const constants = selectionConstants(sim);
   const coneCache = new Map();
   const candidates = validatorCandidates(sim, validator, approveUntilSlot, constants);
+  const strategy = sim.config.tipPolicy ?? "current";
+  if (!TIP_POLICIES.includes(strategy)) throw new RangeError("Unknown tip policy " + strategy);
+  const budget = conflictBudget(sim, validator, approveUntilSlot);
   const selected = [];
+  const ids = [];
   const selectedOrdinaryCoverage = new Set();
   const selectedConeCoverage = new Set();
   const selectedEvaluations = [];
-
+  const evaluate = candidate => validatorCandidateEvaluation(
+    sim, validator, candidate, approveUntilSlot,
+    selectedOrdinaryCoverage, selectedConeCoverage, coneCache, constants,
+  );
+  const pool = candidates.map(candidate => {
+    const evaluation = evaluate(candidate);
+    return { candidate, evaluation, votes: budget.votesFor(evaluation.cone) };
+  });
+  // Independent random stream. Changing how many draws we make here must
+  // not directly consume network delay or validator scheduling draws.
+  if (strategy === "uniform") {
+    const key = [sim.config.seed, sim.epoch, validator.id, approveUntilSlot, sim.nextVbId];
+    const random = mulberry32(stableHashNumber(key.join(":")));
+    for (let i = pool.length - 1; i > 0; i--) {
+      const j = Math.floor(random() * (i + 1));
+      [pool[i], pool[j]] = [pool[j], pool[i]];
+    }
+  }
+  const dynamic = ["cover", "current", "full"].includes(strategy);
+  const priority = (row, index, evaluation) => {
+    const tx = row.candidate.tx;
+    switch (strategy) {
+      case "uniform": return -index;
+      case "age": return -validator.known.get(tx.id).receivedAt;
+      case "weight": return sim.localSupport(validator, tx);
+      case "static": return row.evaluation.score;
+      case "cover": return evaluation.newOrdinaryCoverage.length;
+      default: return evaluation.score;
+    }
+  };
+  let stopReason = "k";
   while (selected.length < sim.config.vbTips) {
     let best = null;
-
-    for (const candidate of candidates) {
-      if (selected.some((item) => item.tx.id === candidate.tx.id)) continue;
-      if (
-        !sim.compatibleWithSelected(
-          candidate.tx,
-          selected.map((item) => item.tx.id),
-          { allowSameInputConflicts: true },
-        )
-      ) {
+    let blocked = false;
+    for (const [index, row] of pool.entries()) {
+      const { candidate } = row;
+      if (ids.includes(candidate.tx.id)) continue;
+      if (!sim.compatibleWithSelected(candidate.tx, ids, { allowSameInputConflicts: true })) continue;
+      const projection = budget.project(candidate.tx.id, row.votes, selectedConeCoverage);
+      if (!projection) {
+        blocked = true;
         continue;
       }
-
-      const evaluation = validatorCandidateEvaluation(
-        sim,
-        validator,
-        candidate,
-        approveUntilSlot,
-        selectedOrdinaryCoverage,
-        selectedConeCoverage,
-        coneCache,
-        constants,
-      );
-      if (
-        !best ||
-        evaluation.score > best.evaluation.score ||
-        (Math.abs(evaluation.score - best.evaluation.score) < 0.0001 &&
-          sim.nodeTieBreak(validator, candidate.tx) < sim.nodeTieBreak(validator, best.candidate.tx))
-      ) {
-        best = { candidate, evaluation };
+      const evaluation = dynamic && ids.length ? evaluate(candidate) : row.evaluation;
+      const score = priority(row, index, evaluation);
+      const tolerance = ["age", "weight", "uniform"].includes(strategy) ? 0 : 0.0001;
+      if (!best || score > best.score ||
+        ((score === best.score || Math.abs(score - best.score) < tolerance) &&
+         sim.nodeTieBreak(validator, candidate.tx) < sim.nodeTieBreak(validator, best.candidate.tx))) {
+        best = { candidate, evaluation, score, projection };
       }
     }
-
-    if (!best || best.evaluation.score <= constants.minimumScore) break;
+    if (!best) {
+      stopReason = blocked ? "budget" : "exhausted";
+      break;
+    }
+    if (strategy === "current" && best.score <= constants.minimumScore) {
+      stopReason = "threshold";
+      break;
+    }
+    // Even when ranking is frozen, report actual marginal gains at this step.
+    if (!dynamic && ids.length) best.evaluation = evaluate(best.candidate);
+    budget.accept(best.projection);
     selected.push(best.candidate);
+    ids.push(best.candidate.tx.id);
     for (const txId of best.evaluation.newOrdinaryCoverage) selectedOrdinaryCoverage.add(txId);
     for (const txId of best.evaluation.cone) selectedConeCoverage.add(txId);
-    selectedEvaluations.push(selectionEvaluationDebug(best, sim, validator, approveUntilSlot));
+    selectedEvaluations.push({
+      ...selectionEvaluationDebug(best, sim, validator, approveUntilSlot),
+      priority: round(best.score, 8),
+      newConflictIds: best.projection.conflicts,
+    });
   }
-
-  const rankedCandidates = candidates
-    .map((candidate) => ({
-      candidate,
-      evaluation: validatorCandidateEvaluation(
-        sim,
-        validator,
-        candidate,
-        approveUntilSlot,
-        new Set(),
-        new Set(),
-        coneCache,
-        constants,
-      ),
-    }))
-    .sort((a, b) => b.evaluation.score - a.evaluation.score);
-
+  const rankedCandidates = pool.slice().sort((a, b) => b.evaluation.score - a.evaluation.score);
   return {
-    tips: selected.map((candidate) => candidate.tx.id),
+    tips: ids,
     debug: {
       validatorId: validator.id,
       approveUntilSlot,
@@ -78,11 +102,15 @@ export function selectValidationTips(sim, validator, approveUntilSlot) {
       conflictCandidates: candidates.filter((item) => item.tx.conflictGroupId).length,
       rescueCandidates: candidates.filter((item) => item.kinds.has("rescue")).length,
       bridgeCandidates: candidates.filter((item) => item.kinds.has("bridge")).length,
-      strategy: "local-impact-past-cone-greedy",
+      strategy,
+      k: sim.config.vbTips,
+      stopReason,
+      conflicts: budget.summary(ids, selectedConeCoverage),
       selectedOrdinary: selected.filter((item) => sim.isOrdinaryTx(item.tx)).length,
       selectedConflict: selected.filter((item) => item.tx.conflictGroupId).length,
       selected: selected.map((item) => tipDebug(item.tx, sim, validator, approveUntilSlot)),
       selectedEvaluations,
+      // Diagnostic ranking by the original formula before the first pick.
       topCandidates: rankedCandidates.slice(0, 16).map((item) => ({
         ...tipDebug(item.candidate.tx, sim, validator, approveUntilSlot),
         kinds: [...item.candidate.kinds],
